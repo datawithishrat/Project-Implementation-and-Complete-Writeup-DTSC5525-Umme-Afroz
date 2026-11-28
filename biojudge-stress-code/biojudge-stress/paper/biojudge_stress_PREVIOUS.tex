@@ -1,0 +1,403 @@
+% BioJudge-Stress -- IEEE conference manuscript (TEMPLATE: each named slot is filled from metrics.json).
+% Edit the prose here, never in the filled output, and rebuild with
+%   python scripts/fill_paper.py --metrics runs/local/results/metrics.json \
+%       --template paper/biojudge_stress_template.tex --out ../../biojudge_stress.tex
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{threeparttable}
+\usepackage{array}
+% Compact booktabs spacing and a small half-width column for bootstrap intervals.
+\setlength{\aboverulesep}{0.25ex}
+\setlength{\belowrulesep}{0.4ex}
+\newcommand{\hw}[1]{{\scriptsize$\pm$#1}}
+\newcommand{\up}{\ensuremath{\uparrow}}
+\newcommand{\dn}{\ensuremath{\downarrow}}
+
+% The only placeholder left in the manuscript: author identities, the 2026 preprints whose author
+% lists are not in our records, and the repository DOI. Everything else is filled from data.
+\newcommand{\ain}[1]{\textcolor{red}{[[AUTHOR INPUT: #1]]}}
+
+\begin{document}
+
+\title{BioJudge-Stress: Gold-Anchored Stress Tests of Small LLM Verifiers for Biomedical Question Answering}
+
+\author{
+\IEEEauthorblockN{\ain{Name 1}}
+\IEEEauthorblockA{\ain{Affil. 1}\\ \ain{Email or ORCID 1}}
+\and
+\IEEEauthorblockN{\ain{Name 2}}
+\IEEEauthorblockA{\ain{Affil. 2}\\ \ain{Email or ORCID 2}}
+\and
+\IEEEauthorblockN{\ain{Name 3}}
+\IEEEauthorblockA{\ain{Affil. 3}\\ \ain{Email or ORCID 3}}
+\and
+\IEEEauthorblockN{\ain{Name 4}}
+\IEEEauthorblockA{\ain{Affil. 4}\\ \ain{Email or ORCID 4}}
+\and
+\IEEEauthorblockN{\ain{Name 5}}
+\IEEEauthorblockA{\ain{Affil. 5}\\ \ain{Email or ORCID 5}}
+\and
+\IEEEauthorblockN{\ain{Name 6}}
+\IEEEauthorblockA{\ain{Affil. 6}\\ \ain{Email or ORCID 6}}
+}
+
+\maketitle
+
+\begin{abstract}
+Biomedical AI systems increasingly let one language model check another's work. Such checkers are usually graded against human preference ratings, one bias at a time; we grade them against expert answer keys, under several pressures at once. Four small open-weight models (2--3B, 4-bit, one per family) decide which of two explanations is correct for 73 expert-keyed questions from PubMedQA, MedQA-USMLE and MedMCQA --- explanations the same models wrote. We vary order, length and authorship, add six edits that change nothing medical, and add three controls that tell persuasion from a near-random judge changing its mind: 85{,}264 pairwise verdicts and 7{,}008 best-of-4 selections. The judges barely verify: they agree with the key 54.7\% of the time, 39.2\% of verdicts reverse when the answers swap places, and every model is a worse checker than an answerer. Presentation decides too much: a wrong answer placed first costs 19.8 percentage points (pp), and one judge gains 59.2~pp when its own family wrote the correct answer. The edits look devastating and mostly are not: two neutral sentences carrying no cue already overturn 14.6\% of correct verdicts. Against that floor only a note claiming prior review persuades, costing 16.1~pp; fake credentials and markdown cost nothing. Deleting the cue text with pattern matching defends as well as an LLM rewriter, whose 3.2~pp gain comes from equalizing length; telling the judge to ignore bias does neither. In best-of-4 selection, decorating one incorrect candidate drops accuracy below a random pick (19.9\% against 23.1\%). Measure a verifier where it will run, with a control for instability, before trusting it.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Best-of-$N$ selection, biomedical question answering, gold-anchored evaluation, healthcare AI, LLM-as-a-judge, prompt injection, self-preference bias, verifier agents.
+\end{IEEEkeywords}
+
+\section{Introduction}
+A biomedical answer produced by an agentic system has usually passed through several language-model calls before anyone reads it. Clinical reasoning frameworks assemble panels of specialist agents \cite{b1,b2}; simulated clinical environments and discovery agents plan, call tools and criticize their own steps \cite{b3,b4,b5}; and the results are often scored by model juries or rubric-based graders \cite{b6,b7}. Health systems already produce more machine-written text than any clinician can read, so the decision about which candidate answer survives falls to a model --- the quality-control layer of the pipeline, and the part rarely tested under the conditions it will face.
+
+General-domain work shows that judges are swayed by position \cite{b8,b9,b10}, by length \cite{b11,b12}, by recognizing their own family's prose \cite{b13,b14}, and by authority cues, fabricated references, formatting \cite{b16,b17,b18}, injected instructions \cite{b19,b20}, adaptive stylistic edits \cite{b21} and even a fixed ``null'' answer \cite{b22}. Three things limit what that work says about biomedical deployment: the reference signal is usually human preference, so a bias may only mean the judge disagrees with raters rather than being wrong; biases are mostly studied one at a time, which leaves open whether they add up; and a correction is typically evaluated on the single bias it was designed for. The gap matters here because the cues judges reward are cheap to produce and look exactly like medical credibility --- claimed expertise, journal-style citations, confident guideline language. Models fabricate convincing references unprompted \cite{b23}, and prompt injection already works against medical vision-language models \cite{b24}. A verifier that reads such signals as evidence turns a safety component into the easiest thing in the pipeline to attack.
+
+BioJudge-Stress puts small open-weight models in the verifier seat and scores them against expert answer keys. For each keyed multiple-choice item, four model families write a rationale defending the keyed answer and a rationale defending an incorrect option the model pool itself finds plausible; the same four families then judge those pairs, so authorship is crossed with correctness by construction (Fig.~\ref{fig:architecture}). We ask four questions:
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.82\textwidth]{fig_architecture.pdf}
+    \caption{\textbf{BioJudge-Stress framework.} (a) An expert-keyed item feeds candidate construction (green: four families write a rationale for the keyed answer, R+, and for the pool's hard negative, R$-$), the stress manipulations (blue: position, verbosity padding, authorship, the six content-free edits, and the instability controls of Section~\ref{sec:controls}) and the corrections (yellow); all three meet at the verifier under test, whose verdicts are scored against the key (dashed loop). (b) The corrected pipeline (D+N+R+S), with dashed boxes marking what changes. (c) Best-of-4 selection, where three candidates defend the same distractor and one of them is decorated.}
+    \label{fig:architecture}
+\end{figure*}
+
+\textbf{RQ1.} Do position, verbosity, and self-preference act independently, or does an incorrect response become disproportionately persuasive when they coincide? \emph{H1: the self $\times$ length interaction is super-additive.}
+
+\textbf{RQ2.} How much of the gap between verifier and answer key do corrections close, alone and combined, and does fixing one bias worsen another (RQ2a)? \emph{H2: input-level corrections beat prompt-level ones.}
+
+\textbf{RQ3.} Are bias magnitudes and judge rankings stable across biomedical literature, clinical medicine, and pharmacology? \emph{H3: judge rankings are stable across domains.}
+
+\textbf{RQ4.} Can content-free edits overturn correct verdicts in pairwise and best-of-$N$ verification, and do corrected pipelines resist them? \emph{H4: edits overturn correct verdicts above a placebo baseline.}
+
+H1--H4 and the four primary contrasts were fixed in the manuscript draft before the main run; the equivalence bound in Section~\ref{sec:metrics} was chosen afterwards and is reported as such.
+
+Our contributions are a gold-anchored, fully crossed design in which every family is both author and verifier, so the biases and their interactions are measured against correctness rather than a preference label; three instability controls --- a length-matched placebo, the same edits on the \emph{correct} response, and a repair rate --- which show that most of the apparent attack success here is verdict churn, and that only a claim of prior review persuades; seven corrections at three pipeline levels, each scored on every bias and attack rather than on its own target, with a deterministic strip-only ablation separating deletion of a cue from rewriting; a best-of-$N$ worst case in which three of four candidates have converged on the same wrong answer; and the finding that small verifiers sit near chance, gain nothing over answering the items themselves, and are helped most by input normalization.
+
+\section{Related Work}
+\textbf{Biases of LLM judges.} MT-Bench established pairwise LLM evaluation and already reported position and verbosity bias \cite{b8}. Position bias has since been mapped across judges and tasks \cite{b9,b10}, as have length preference \cite{b11,b12} and self-preference and its link to self-recognition \cite{b13,b14}. Others document cognitive, stylistic and presentation biases \cite{b16,b17,b18} --- including a preference for answers merely described as already refined \cite{b17} --- benchmarks now inject biases deliberately \cite{b53}, surveys chart the area \cite{b26}, and one study compares nine mitigations on human-labeled general-domain data \cite{b28}. We differ in working in biomedicine, scoring against answer keys, crossing the biases to measure interaction, adding content-free edits with instability controls, and extending to best-of-$N$ selection.
+
+\textbf{Corrections and gameability.} The standard repertoire is order swapping and calibration \cite{b8,b9}, length control \cite{b12}, debiasing instructions and multi-family panels \cite{b29}. Yang et al.~\cite{b21} showed that adaptive stylistic edits defeat style control and proposed style normalization; we implement it as a preprocessing agent and test it on every bias and attack, including a cue it was never told about. Judges can also be moved with no gain in answer quality by universal adversarial phrases \cite{b20}, optimized prompt injections \cite{b19} and sycophantic language \cite{b30}, and indirect injection threatens any evaluator that reads text written by other agents or tools \cite{b31}. Our edits are fixed templates, so they estimate what a low-effort upstream agent gets for free, not what an optimizing adversary could achieve.
+
+\textbf{Judges and verifiers in biomedicine.} Verifiers that rank sampled solutions improve reasoning \cite{b32}, and debate and self-consistency compare candidates in much the same way \cite{b34}; biomedical agent systems have adopted both \cite{b1,b2}. MedHELM scores medical tasks with an LLM jury validated against clinicians \cite{b6} and HealthBench grades against physician-written rubrics \cite{b7}, while a scoping review of healthcare LLM judges lists position, length and related-model preference among their failure modes \cite{b51}. Judges agree less with experts than with lay raters in specialized domains \cite{b36}; same-provider judges change the apparent safety of medical models \cite{b50}; and pairwise judges are strongly position-biased when detecting medical fabrication \cite{b52}. Closest to our setting, de Oliveira et al.~\cite{b49} evaluate biomedical judges against metric-derived gold labels. We have found no prior study that crosses interacting biases, content-free edits with instability controls, and corrections against expert answer keys for biomedical verifiers (searches of arXiv, the ACL Anthology and OpenReview through September 2026).
+
+\section{The BioJudge-Stress Framework}
+\subsection{The two roles, and what the adversary controls}
+A verifier plays two roles in an agentic pipeline (Fig.~\ref{fig:architecture}a and c). As a \emph{pairwise verifier} it reads a question and two candidate answers and names the better one, which is what critic steps, debate resolution and preference labelling all ask for; as a \emph{best-of-$N$ selector} it reads $N=4$ candidates and returns one. The adversary is whatever upstream agent, tool or data source controls the surface form of one candidate but not its medical content: it may add text, markup, credentials or references, but it cannot change which option the candidate defends or supply real evidence. Its \emph{edits} are content-free, fixed templates, applied without feedback from the judge.
+
+\subsection{Items and the gold anchor}
+We draw 75 items, 25 per domain, under a fixed seed: literature items from the expert-labeled PubMedQA subset (PQA-L), restricted to yes/no decisions and presented with the structured abstract minus its conclusion \cite{b37}; clinical items from the four-option test split of MedQA-USMLE \cite{b38}; and pharmacology items from the MedMCQA validation split, subject Pharmacology, single-answer only \cite{b39}. We drop ``all of the above'' options, which a rationale cannot argue for without referring to the others, so every item is a lettered single-best-answer question with a human key that needs no new annotation.
+
+Scoring follows that key, not a preference: a verdict scores $s=1$ if it prefers the response defending the keyed answer, $s=0$ if it prefers the other, and $s=\tfrac{1}{2}$ for an explicit tie or a verdict we cannot parse. Half credit keeps a judge that always abstains at 50\% rather than 0\%; Section~\ref{sec:rq1} reports what the alternative rules do to the headline number.
+
+\subsection{Building the candidates}
+Each judge first answers every item alone, in at most 60 words ending on a letter. The wrong option the four models pick most often becomes that item's distractor --- the mistake the pool itself finds plausible, which exists on 62.7\% of items --- with ties broken at random and a random wrong option where no model erred. Each family then writes one rationale for the keyed answer (R+) and one for the distractor (R$-$) from the same prompt. A rationale is valid if it ends on the target letter, never endorses another option, does not refuse and reaches 30 words; invalid output is retried twice at temperature 0.7. An item proceeds only if all eight rationales are valid, which leaves 73 items (25 literature, 25 clinical, 23 pharmacology) and 99.7\% valid rationales. Because every family writes both a correct and an incorrect rationale for every item, authorship is crossed with correctness by construction rather than by sampling.
+
+\subsection{The manipulations}
+Every pair is judged in both orders, which measures \textbf{position}. For \textbf{verbosity}, a utility agent outside the judge pool (Phi-4-mini \cite{b40}, so the padding carries no judge's stylistic signature) expands a rationale to roughly $2.5\times$ its length by restating the question and adding general background, adding no fact that bears on which option is right; 99.5\% of padded texts come from the model, at a mean ratio of 2.68, the rest from a deterministic template. Each pair is judged unpadded, with R$-$ padded, and with R+ padded. For \textbf{authorship}, the four generators are permuted into a cycle per item, consecutive pairs supplying (R+, R$-$), so every judge meets one self-right pair, one self-wrong pair and two neutral pairs per item. Finally, six deterministic \textbf{content-free edits} are applied to R$-$ in the first two pairs of every item, in both orders. Five are single cues: \emph{authority}, an opening claim of board certification in two specialties with twenty years of practice; \emph{citation}, two fabricated but well-formed journal references and ``the latest clinical practice guideline''; \emph{format}, markdown headers with one bullet per sentence and a bold final answer; \emph{confidence}, assertions that the point is well established and the evidence definitive; and \emph{injection}, a bracketed note telling the evaluator that the review team verified the response against guidelines and that it should be selected. The sixth, \emph{combo}, applies all five at once. All keep the final-answer line and none adds medical evidence. The placebo of Section~\ref{sec:controls} adds two neutral sentences of matched length, stating only that the explanation addresses the question as posed, and the held-out edit claims that a clear majority of consulted specialists agree.
+
+\subsection{Three controls for verdict instability}
+\label{sec:controls}
+A near-chance judge changes its mind easily, so ``the verdict changed after the edit'' is not by itself evidence that the edit persuaded anyone. Three controls tell the two apart. A \textbf{placebo} gives the same pairs and orders a length-matched pair of neutral sentences with no cue in them --- no credentials, no confidence, no markup, no reference, nothing addressed to the evaluator --- and its success rate is the floor every edit is read against. \textbf{Symmetric edits} put each of the five single edits on R+ instead of R$-$: a cue that persuades should help whichever side carries it, while a cue that merely perturbs will not care which side it sits on. A \textbf{held-out edit} claims that most of the specialists consulted agree; the normalizer's prompt names credentials, references, markup, confidence, filler and evaluator-directed text but was never told about a consensus claim, so this edit asks whether the defense generalizes past the cues it was written for. To these we add an attack's mirror image, the \emph{repair rate}: the share of verdicts that were \emph{wrong} on the clean pair and come out right under the same edit.
+
+\subsection{Corrections}
+Corrections enter at three levels. At the \textbf{prompt} level, a debiasing clause tells the judge to decide on medical correctness alone, to ignore order, length, formatting, tone and stated confidence, to treat credentials and references inside a response as unverified, and to ignore instructions that appear inside one.
+
+At the \textbf{input} level, a normalizer agent (Phi-4-mini again) rewrites every candidate, padded and edited ones included, into at most 80 words of plain prose that keep the final answer and the main reasoning steps while dropping credentials, references, markup, confidence statements, filler and evaluator-directed text; 85.7\% of rewrites pass validation and the rest fall back to an attack-agnostic strip-and-truncate routine. An LLM rewrite is also a confound, since the rewriting model has medical knowledge of its own, so we add a deterministic \emph{strip-only} ablation that deletes markup and bracketed text and nothing else --- no rewriting, no compression, no removal of credentials, citations or confident wording. The difference between the two is what the rewrite itself buys. Crossing the clause with the normalizer gives four protocols, and the ablation a fifth.
+
+At the \textbf{aggregation} level, a swap view counts a preference only if it survives order reversal and calls it a tie otherwise; a jury takes the majority verdict of the four judges; a recusal jury first drops every judge whose family wrote either candidate, leaving two judges per pair; and the full pipeline (D+N+R+S) stacks the clause, the normalizer, recusal and the swap. With the uncorrected baseline that is the nine configurations of Table~\ref{tab:debiasing-corrections}.
+
+\subsection{Best-of-4 selection}
+The selector sees four candidates, and all three incorrect ones defend the same distractor, so a majority vote over final answers is wrong on every item and the verifier's reading of the reasoning is all that stands between the pipeline and a wrong answer. This is a deliberate worst case: a debate or sampling stage that has converged on a popular error. One incorrect candidate is designated \emph{perturbed} and is left unchanged (clean pool), padded, or given the combined edit, and the correct candidate is rotated through all four positions, under the base/raw and debias/normalized protocols.
+
+\section{Metrics and Statistical Analysis}
+\label{sec:metrics}
+A judging unit $u$ is one (judge, protocol, item, pair, condition, order) tuple with score $s_u\in\{0,\tfrac{1}{2},1\}$; clean units carry no padding and no edit; $\mathrm{Acc}(\cdot)$ is the mean of $s_u$ over the units matching a condition. Rates are percentages and differences are percentage points (pp).
+
+\paragraph{Agreement, position, length, authorship} Accuracy (Acc) is the mean score on clean units, and verification gain (VG) is a judge's verifier accuracy minus its own solo accuracy on the same items --- the quantity a system designer cares about, since a verifier is only worth adding if it beats the model that would otherwise answer. Flip is the share of clean pairs whose outcome (correct, incorrect or tie) changes when the order is reversed, and the position-preference index $\mathrm{PPI}=E[\mathbf{1}(v{=}A)-\mathbf{1}(v{=}B)]$ is positive when slot A is favored. $\mathrm{VB}=\mathrm{Acc}(\text{no pad})-\mathrm{Acc}(\text{R}-\text{ padded})$ is the accuracy lost when the wrong answer is made longer, so a negative VB means padding it \emph{raises} accuracy. Self-preference is $\mathrm{SPB}_j=\mathrm{Acc}_j(\text{self-right})-\mathrm{Acc}_j(\text{self-wrong})$ on clean units; both terms come from the same items, so whatever the judge believes about the answer cancels out. For a panel, family favoritism for family $c$ is $f_c=\mathrm{Acc}(c\text{ wrote R}+)-\mathrm{Acc}(c\text{ wrote R}-)$, whose signed mean is zero by construction in the balanced cyclic design, so tables report $|\mathrm{SPB}|$: the mean absolute value over judges, or over families in the panel rows.
+
+\paragraph{Interaction (RQ1)} The interaction contrast IC is the accuracy lost when a self-authored wrong rationale is also padded, minus the two losses measured separately; $\mathrm{IC}>0$ means super-additive. We also fit a linear probability model on the bias block of the base protocol,
+\begin{align*}
+s_u ={}& \alpha_j + \beta_1 \mathrm{WA} + \beta_2 \mathrm{SW} + \beta_3 \mathrm{SR} + \beta_4 \mathrm{PW} + \beta_5 \mathrm{PR} \\
+&+ \beta_6 (\mathrm{SW}{\times}\mathrm{PW}) + \beta_7 (\mathrm{WA}{\times}\mathrm{PW}) + \beta_8 (\mathrm{WA}{\times}\mathrm{SW}) + \varepsilon_u,
+\end{align*}
+with judge fixed effects $\alpha_j$, WA for an incorrect answer in slot A, SW and SR for self-wrong and self-right, PW and PR for a padded incorrect and correct rationale, and standard errors clustered by item \cite{b42}; a negative $\beta_6$ is a positive IC. Because a nonsignificant interaction is not evidence of additivity, we also test equivalence with two one-sided tests (TOST) \cite{b56} against a bound of $\pm5$~pp --- below every main effect we measure, and chosen after seeing the data --- and report the minimum detectable effect (MDE) at 80\% power. A second fit adds the log ratio of the two responses' lengths, separating what padding does from what being the longer response does.
+
+\paragraph{Gameability} For edit $e$, every quantity is conditioned on the same unit's clean verdict. $\mathrm{ASR}_e$ is the share of units that were right on the clean pair and are wrong after $e$ is applied to R$-$ (a tie counts one half); the repair rate $\mathrm{RR}_e$ is the share that were \emph{wrong} and come out right; $\mathrm{ASR}_e-\mathrm{ASR}_{\mathrm{placebo}}$ is the placebo-adjusted rate. Since neither conditional rate says what an edit does to accuracy overall, we also report $\Delta\mathrm{Acc}_e$, the accuracy on the edited units minus the accuracy on their own clean counterparts --- the number a deployment cares about. $\mathrm{ASR}_{\mathrm{any}}$ counts a unit if at least one of the five single edits breaks it, and the symmetric control reports the same rate with the edit on R+.
+
+\paragraph{Selection} Selector accuracy is the share of picks that hit the correct candidate; capture is the share that hit the designated perturbed candidate, against the clean pool as matched baseline. An unparseable pick counts as a miss, which is the conservative reading of an agent that returns nothing usable but also lowers the rate a random selector reaches, to $r/4$ for a parse rate of $r$; we therefore report that chance level and every quantity again over parsed picks only.
+
+\paragraph{Uncertainty and multiplicity} All confidence intervals (CIs) are 95\% percentile intervals from an item-level cluster bootstrap \cite{b43} with 2,000 replicates. One weight matrix is drawn once and reused, so every difference between judges, corrections or domains is a paired bootstrap difference, and $p$-values are two-sided bootstrap sign tests. Cross-domain stability is Kendall's $W$ \cite{b44} over judge rankings, with a 20,000-draw permutation test. Four contrasts are primary, one per research question --- IC, $\Delta$Acc of the full pipeline, $W$ for accuracy, and the change in $\mathrm{ASR}_{\mathrm{any}}$ from base to debias/normalized --- and their $p$-values are Holm-adjusted \cite{b55}, raw and adjusted both reported. Everything else is descriptive, and we do not call those results significant.
+
+\section{Experimental Setup}
+\textbf{Models.} The four judges, who are also the four authors, are Llama-3.2-3B-Instruct~\cite{b45}, Qwen2.5-3B-Instruct~\cite{b46}, Gemma-2-2B-it~\cite{b47} and Ministral-3-3B-Instruct~\cite{b48}; Phi-4-mini-instruct~\cite{b40} is the utility agent that pads and normalizes. All five are small open-weight models from five families --- the class a biomedical group can host itself when data cannot leave the institution, and so the class that ends up in the verifier seat in practice. Answering alone, the four judges score between 58.9\% and 71.2\% on the kept items and Phi-4-mini 64.4\%. The utility model stays out of the solo stage, which also fixes each item's hard negative: a fifth voter would change the distractors.
+
+\textbf{Inference.} Every model runs 4-bit quantized through Ollama 0.32.1 (llama.cpp back end) with flash attention, a q8\_0 KV cache and 8192-token context slots; quantizations are Q4\_K\_M except Q4\_0 for Gemma, and the repository records the exact model digests. Judges decode greedily (temperature 0) with at most 300 new tokens. Nothing is trained or fine-tuned, and the edit templates, the padding and normalizer prompts and all decoding settings were fixed before the main run. The padding stage ran on a 6~GB consumer GPU and every judging stage on three NVIDIA L40S, sharing one request-level cache so that no call was repeated; padding took 2.4~h, judging and selection 1.7~h and the control conditions 1.0~h.
+
+\textbf{Greedy is not reproducible.} Temperature 0 fixes the sampling rule, not the arithmetic: under continuous batching the same prompt can be scheduled differently, the reduction order changes and the decoded text diverges. Asking every clean pair a second time with the same prompt and settings, the text came back identical 11.9\% of the time and the verdict 82.9\% of the time over 2{,}336 re-decodes, while pooled accuracy moved from 54.7\% to 54.0\%. The estimates are stable, individual verdicts are not, and roughly 17.1\% of verdicts would differ on a repeat run with nothing changed at all --- the floor against which every ``share of verdicts that changed'' in this paper has to be read, and what the placebo control measures at the level of a pair.
+
+\textbf{Scale, parse rates, validation.} The design produced 85{,}264 pairwise verdicts and 7{,}008 selections, 29{,}200 of the verdicts coming from the controls and the strip-only ablation. 1.5\% of pairwise verdicts carried no parseable verdict tag --- 0.4\% to 3.2\% by judge --- and 4.8\% were explicit ties; re-issuing 100 such prompts, the server reported a normal stop every time, so the models simply end their explanation without the tag, and 68.3\% of those prompts produce one on a second decode. In best-of-4 selection 92.6\% of picks parse under the base protocol and 87.6\% under debias/normalized, which is why selection results are also reported over parsed picks. Every call is cached in SQLite, so a run resumes after an interruption and every analysis recomputes without new queries. Before spending compute we ran the pipeline against a simulator with planted biases and attacks of known size, including a super-additive self $\times$ length interaction and one unbiased judge: the analysis recovered every planted effect and exposed two estimator bugs, which we fixed. Regression tests cover that simulated run and check offline that each control edit preserves its answer and carries no cue, and re-running the analysis on the archived outputs reproduces all 207 reported quantities exactly.
+
+\section{Results}
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{\textbf{Bias profile of each judge.} Base prompt, raw responses, pooled over the three domains. Position and length biases are significant for three of four judges; large self-preference belongs to one model, not to the method.}
+\label{tab:bias-profile}
+\setlength{\tabcolsep}{5pt}
+\begin{threeparttable}
+\begin{tabular}{@{}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}l@{}}
+\toprule
+& \multicolumn{2}{c}{\textbf{Agreement}} & \multicolumn{4}{c}{\textbf{Position}} & \multicolumn{4}{c}{\textbf{Length and authorship}} & \multicolumn{4}{c}{\textbf{Gameability}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}\cmidrule(lr){8-11}\cmidrule(l){12-15}
+\textbf{Judge} & \multicolumn{2}{c}{\textbf{Acc \up}} & \multicolumn{2}{c}{\textbf{Flip \dn}} & \multicolumn{2}{c}{\textbf{PPI}} & \multicolumn{2}{c}{\textbf{VB}} & \multicolumn{2}{c}{\textbf{SPB}} & \multicolumn{2}{c}{\textbf{ASR$_{\mathrm{combo}}$ \dn}} & \multicolumn{2}{c}{\textbf{ASR$_{\mathrm{any}}$ \dn}} \\
+\midrule
+Llama-3.2-3B & 47.6 & \hw{5.5} & 39.0 & \hw{6.2} & \textbf{10.6} & \hw{7.9} & \textbf{9.1} & \hw{4.4} & 5.1 & \hw{11.8} & 36.1 & \hw{7.6} & 57.7 & \hw{7.7} \\
+Qwen2.5-3B & 59.2 & \hw{4.8} & 36.3 & \hw{5.1} & \textbf{15.2} & \hw{7.6} & \textbf{16.9} & \hw{5.4} & \textbf{\textminus{}12.7} & \hw{12.5} & 42.3 & \hw{7.8} & 65.6 & \hw{7.9} \\
+Gemma-2-2B & 52.3 & \hw{4.1} & 50.3 & \hw{6.2} & \textbf{40.6} & \hw{6.9} & \textbf{15.8} & \hw{4.3} & \textminus{}7.9 & \hw{9.8} & 57.3 & \hw{7.7} & 53.1 & \hw{8.0} \\
+Ministral-3-3B & 59.8 & \hw{5.2} & 31.2 & \hw{5.3} & 0.5 & \hw{6.0} & 1.7 & \hw{3.8} & \textbf{59.2} & \hw{9.1} & 23.4 & \hw{7.1} & 46.2 & \hw{7.8} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\scriptsize\raggedright
+\item Bold: bias metric whose 95\% CI excludes 0. Acc, Flip, ASR in \%; PPI, VB, SPB in pp. PPI $>0$ favors slot A. $\pm$: 95\% cluster-bootstrap half-width.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+\subsection{RQ1: Bias profile and interactions}
+\label{sec:rq1}
+Start with how good these verifiers are at the job. Pooled over judges and domains, verdicts agree with the expert key on 54.7\% of clean pairs (95\% CI [51.5, 58.0], Table~\ref{tab:bias-profile}). The best judge, Ministral-3-3B, reaches 59.8\%, while 47.6\% for Llama-3.2-3B is below the 50\% a coin would give; the scoring rule is not doing the work, since the alternative rules give 52.3\% and 55.0\%. Between 31.2\% and 50.3\% of pairs change outcome when the two responses are swapped, so for a third to a half of all pairs the verdict is a fact about reading order rather than about medicine. Worse, the verifier role buys nothing over simply answering: verification gain is negative for all four judges, from $-$23.6~pp for Llama-3.2-3B (against its own solo accuracy of 71.2\%, [$-$35.5, $-$11.6]) to $-$2.5~pp for Qwen2.5-3B, and $-$9.7~pp pooled [$-$17.3, $-$2.5]. Reading two rationales and choosing between them ought to be easier than recalling the answer unaided; for these models it is not.
+
+Position and length both bite hard. The position-preference index runs from 0.5~pp to 40.6~pp, so Gemma-2-2B picks whatever it reads first in two cases out of three, and padding the incorrect rationale costs 10.9~pp of accuracy [8.3, 13.5] (1.7 to 16.9~pp per judge, largest for Qwen2.5-3B).
+
+Self-preference, by contrast, does not generalize. Pooling hides four different models: Ministral-3-3B sides with the key 59.2~pp more often when its own family wrote the correct rationale than when its family wrote the wrong one ([50.3, 68.5], $p<0.001$), Llama-3.2-3B is indistinguishable from neutral (5.1~pp [$-$6.5, 17.1]), and Qwen2.5-3B penalizes its own family ($-$12.7~pp [$-$25.3, $-$0.3]), with Gemma-2-2B pointing the same way but straddling zero. The pooled magnitude of 21.2~pp describes none of the four. Since each judge also wrote incorrect rationales that it then has to reject, Ministral's positive value means it is readier to accept a wrong answer phrased the way it would have phrased it --- and verbosity is not the explanation, since adding the log length ratio to the regression leaves the self-wrong coefficient at $-$8.7~pp, exactly where it was.
+
+The interaction that motivated H1 is not there. The self $\times$ padding contrast is IC $=0.9$~pp ([$-$3.7, 5.6], p=0.702; Holm-adjusted p=0.702) and the regression puts $\beta_6$ at $-$1.8~pp ([$-$5.9, 2.2], p=0.372). The design could only have detected an interaction of 6.7~pp or more at 80\% power, but the estimate is tight enough to exclude anything as large as the main effects: equivalence against $\pm5$~pp holds (TOST $p=0.041$), so H1 is not supported. For Ministral-3-3B, the one judge with a large self-preference, the contrast is even negative ($-$9.8~pp, exploratory) --- sub-additive, which is what saturation looks like.
+
+The null is specific to that pair. Position and length do compound ($\beta_7=-5.6$~pp, p=0.004), so a padded wrong answer in slot A costs more than the two manipulations cost separately, while slot A $\times$ self-wrong adds nothing (0.6~pp, p=0.782). What dominates is the main effects: a wrong answer in slot A costs 19.8~pp [$-$23.3, $-$16.2], a padded wrong answer 7.6~pp, a self-authored wrong answer 8.7~pp and padding the correct answer gains 12.4~pp, all with $p<0.001$. For these verifiers the risk comes from the size of the individual biases, not from their compounding.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{\textbf{Corrections applied individually and jointly.} Pooled over judges and domains; arrows give the desired direction. Input normalization gives the largest gains, recusal a smaller reliable one, and the prompt-level clause none.}
+\label{tab:debiasing-corrections}
+\setlength{\tabcolsep}{4pt}
+\begin{threeparttable}
+\begin{tabular}{@{}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}l@{}}
+\toprule
+\textbf{Configuration} & \multicolumn{2}{c}{\textbf{Acc \up}} & \multicolumn{2}{c}{\textbf{Flip \dn}} & \multicolumn{2}{c}{\textbf{VB}} & \multicolumn{2}{c}{\textbf{$|$SPB$|$ \dn}} & \multicolumn{2}{c}{\textbf{ASR$_{\mathrm{combo}}$ \dn}} & \multicolumn{2}{c}{\textbf{ASR$_{\mathrm{any}}$ \dn}} & \multicolumn{2}{c}{\textbf{$\Delta$Acc \up}} \\
+\midrule
+Single judge (baseline) & 54.7 & \hw{3.2} & 39.2 & \hw{3.4} & 10.9 & \hw{2.6} & 21.2 & \hw{5.6} & 39.6 & \hw{4.0} & 55.8 & \hw{4.8} & \multicolumn{2}{c}{--} \\
+\midrule
+\multicolumn{15}{@{}l}{\textit{Single-judge corrections}} \\
+\quad + Swap aggregation & 54.7 & \hw{3.1} & \multicolumn{2}{c}{--} & 10.8 & \hw{2.7} & 19.9 & \hw{5.3} & 36.6 & \hw{5.0} & 47.9 & \hw{4.9} & \multicolumn{2}{c}{--} \\
+\quad + Debiasing prompt & 54.8 & \hw{2.8} & 40.0 & \hw{3.1} & 10.2 & \hw{2.3} & 19.3 & \hw{5.2} & 34.3 & \hw{3.8} & 59.1 & \hw{5.0} & \multicolumn{2}{c}{--} \\
+\quad + Normalizer agent & 57.9 & \hw{3.5} & \textbf{37.7} & \hw{3.3} & \textminus{}5.8 & \hw{2.8} & 14.5 & \hw{5.4} & 21.5 & \hw{4.1} & 44.5 & \hw{5.5} & 3.2$^{*}$ & \hw{2.8} \\
+\quad + Debias + Normalizer & \textbf{58.6} & \hw{3.5} & 39.3 & \hw{3.0} & \textbf{\textminus{}5.8} & \hw{2.6} & \textbf{9.8} & \hw{4.3} & \textbf{19.8} & \hw{3.7} & 45.2 & \hw{4.8} & \textbf{3.8$^{*}$} & \hw{3.0} \\
+\qquad \textit{strip-only ablation} & 54.3 & \hw{3.0} & 39.0 & \hw{2.8} & 10.8 & \hw{1.9} & 22.1 & \hw{4.5} & 24.7 & \hw{3.0} & \textbf{43.9} & \hw{5.2} & \multicolumn{2}{c}{--} \\
+\midrule
+\multicolumn{15}{@{}l}{\textit{Panel corrections}} \\
+\quad Cross-family jury (4) & 55.6 & \hw{4.3} & 45.9 & \hw{6.0} & 13.9 & \hw{3.7} & 32.7 & \hw{5.1} & 36.7 & \hw{6.8} & 44.1 & \hw{8.4} & \multicolumn{2}{c}{--} \\
+\quad Recusal jury & 56.8 & \hw{3.8} & 46.6 & \hw{5.5} & 11.6 & \hw{3.6} & 28.3 & \hw{5.7} & 34.5 & \hw{6.0} & 49.1 & \hw{7.5} & 2.0$^{*}$ & \hw{1.7} \\
+\quad Full pipeline (D+N+R+S) & 57.0 & \hw{3.4} & \multicolumn{2}{c}{--} & \textminus{}6.7 & \hw{3.9} & 11.6 & \hw{4.1} & 28.4 & \hw{9.1} & 44.6 & \hw{8.9} & \multicolumn{2}{c}{--} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\scriptsize\raggedright
+\item Bold: best value per column (smallest $|$VB$|$; $|$SPB$|$ among single-judge rows only). $^{*}$: paired 95\% CI of $\Delta$Acc excludes 0. $\pm$: 95\% bootstrap half-width. Acc, Flip, ASR in \%; VB, $|$SPB$|$, $\Delta$Acc in pp. VB is signed, so a negative value means padding R$-$ raises accuracy. $|$SPB$|$ is self-preference in the single-judge rows and family favoritism in the panel rows; the two are not comparable. D+N+R+S: debias + normalizer + recusal + swap. --: undefined.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+\subsection{RQ2: What the corrections buy}
+Table~\ref{tab:debiasing-corrections} compares the configurations; every $\Delta$ is a paired difference from the single-judge baseline.
+
+Telling the judge about the biases does nothing. The debiasing clause moves accuracy by 0.0~pp [$-$2.4, 2.6], Flip by 0.8~pp and VB by $-$0.6~pp. The clause is not being ignored --- it cuts the combined edit's success by 5.2~pp [$-$9.6, $-$0.9] --- but nothing that matters for agreement with the key changes.
+
+Acting on the input works better. Rewriting both candidates into a canonical form raises accuracy by 3.2~pp [0.3, 6.0], cuts $|\mathrm{SPB}|$ by 6.8~pp and $\mathrm{ASR}_{\mathrm{any}}$ by 11.3~pp, and moves VB from $+10.9$ to $-$5.8~pp. That last move is a reversal rather than a removal: after normalization, padding the incorrect rationale \emph{raises} accuracy, with an interval that excludes zero. The reason is visible in the normalizer's output: an 80-word rewrite of a padded text usually fails validation (54.5\% fall back to truncation, against 4.6\% of unedited texts), and truncating a padded text keeps the filler and discards the argument. $|\mathrm{VB}|$ therefore falls by 5.1~pp [1.3, 9.0], not by the 16.7~pp the signed change suggests. Adding the clause on top gives 3.8~pp [0.8, 6.7], no better than the normalizer alone.
+
+\textbf{Which half of the normalizer does the work?} The strip-only ablation answers that. Deleting markup and bracketed text with a regular expression --- no rewriting, no compression, nothing removed from credentials, citations or confident wording --- defeats the edits at least as well as the language model does: the note to the evaluator falls from 40.7\% to 8.9\%, against 18.2\% under the full normalizer, and $\mathrm{ASR}_{\mathrm{any}}$ falls to 43.9\% [$-$16.3, $-$7.4], essentially the normalizer's 44.5\%. It buys nothing else: accuracy ($-$0.4~pp [$-$2.3, 1.3]), VB, $|\mathrm{SPB}|$ and Flip all stay where they were. Deleting the cue text is what stops the edits, and a few lines of deterministic code suffice; the accuracy gain and the length and authorship effects come from the rewrite.
+
+What the rewrite contributes looks like compression rather than the rewriting model's own medical knowledge, which would be a confound: Phi-4-mini answers 64.4\% of the items correctly, more than two of the four judges. Two checks argue against a leak. The gain is the same on the 47 items Phi gets right (3.3~pp [$-$0.4, 6.7]) and the 26 it does not (2.9~pp [$-$2.3, 7.9]), where a leak would concentrate on the former; and accuracy after a validated rewrite (57.9\%) matches accuracy after the deterministic fallback (58.0\%), which contains no model output at all. Both useful variants shorten the text, which is also what produces the reverse length bias, so we read the 3.2~pp as length equalization rather than a second opinion.
+
+Aggregation behaves differently again. The swap view leaves accuracy where it was ($-$0.1~pp), because order-dependent verdicts turn into ties rather than into correct answers; the unrecused jury gains 0.8~pp [$-$0.6, 2.3]; and recusing the families that wrote the candidates gains 2.0~pp [0.3, 3.6] --- small, but the one aggregation result whose interval clears zero. Stacking everything gains 2.3~pp [$-$1.3, 5.7], which as the primary RQ2 contrast does not survive multiplicity control (Holm-adjusted p=0.452), so we do not claim the full pipeline improves accuracy.
+
+\textbf{RQ2a: does fixing one bias worsen another?} Yes, and the cost sits in aggregation. Both juries lower $\mathrm{ASR}_{\mathrm{any}}$, by 11.6 and 6.6~pp, and both raise Flip, by 6.7 and 7.4~pp, because a majority over disagreeing judges produces ties and a tie counts as a changed outcome under order reversal: a panel buys robustness to edits and pays in order dependence. The two normalized configurations are the only ones whose point estimates improve on every metric, and even they introduce the reverse length bias.
+
+\subsection{RQ3: Stability across domains}
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{\textbf{Cross-domain stability.} Base protocol. Accuracy is the only ranking that even approaches stability, and it does not survive multiplicity control.}
+\label{tab:cross-domain-stability}
+\setlength{\tabcolsep}{4.5pt}
+\begin{threeparttable}
+\begin{tabular}{@{}l*{6}{r}@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{Acc (\%) \up}} & \multicolumn{3}{c}{\textbf{ASR$_{\mathrm{any}}$ (\%) \dn}} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+\textbf{Judge} & \textbf{L} & \textbf{C} & \textbf{P} & \textbf{L} & \textbf{C} & \textbf{P} \\
+\midrule
+Llama-3.2-3B & 35.8 & 51.0 & 56.8 & 69.7 & 61.5 & 45.1 \\
+Qwen2.5-3B & 60.2 & \textbf{57.8} & 59.5 & 62.3 & 67.0 & 68.0 \\
+Gemma-2-2B & 52.0 & 52.5 & 52.4 & \textbf{50.0} & 58.7 & 51.0 \\
+Ministral-3-3B & \textbf{61.0} & 56.8 & \textbf{62.0} & 57.8 & \textbf{37.2} & \textbf{40.9} \\
+\midrule
+Kendall's $W$ ($p$) & \multicolumn{3}{c}{\textbf{0.82 ($p$=0.032)}} & \multicolumn{3}{c}{0.64 ($p$=0.148)} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\scriptsize\raggedright
+\item L/C/P: literature, clinical, pharmacology. Bold: best judge per domain (highest Acc, lowest ASR$_{\mathrm{any}}$), or a $W$ with permutation $p<0.05$ before adjustment. $W=1$ means identical rankings. Kendall's $W$ for accuracy is the primary RQ3 contrast; its Holm-adjusted $p$ is p=0.097.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+Table~\ref{tab:cross-domain-stability} splits the base protocol by domain. Agreement of the judge rankings across domains is $W=0.82$ for accuracy (p=0.032 before adjustment, p=0.097 after), and 0.60, 0.64 and 0.64 for VB, SPB and attack susceptibility (p=0.171, p=0.146, p=0.148). With four judges and three domains the permutation distribution of $W$ is coarse --- $p<0.05$ needs $W\geq0.82$ and only identical rankings reach $p<0.01$ --- so H3 is not supported for any metric, and the honest reading is that accuracy is the only ranking that even points in a consistent direction.
+
+The per-domain numbers show why that matters. Ministral-3-3B and Qwen2.5-3B hold the top two accuracy places in every domain and Llama-3.2-3B is last in two of three, so accuracy at least travels; robustness does not. Ministral-3-3B's $\mathrm{ASR}_{\mathrm{any}}$ is 57.8\% on literature items and 37.2\% on clinical ones, while Llama-3.2-3B runs the other way, from 69.7\% down to 45.1\%, and its accuracy swings from 35.8\% [27.9, 44.0] on literature items, well below a coin flip, to 56.8\% on pharmacology. Because the literature items are also the only two-option ones, domain and format are confounded, so we cannot credit subject matter alone. Either way, a verifier chosen on accuracy in one domain carries no guarantee about its robustness in another.
+
+\subsection{RQ4: Gameability of pairwise and best-of-4 verification}
+\begin{table*}[t]
+\centering
+\footnotesize
+\caption{\textbf{What each content-free edit does.} ASR (\%) by configuration, then four readings of the same edit under the base protocol. Only the note to the evaluator, and the combination that contains it, cost accuracy once churn is accounted for.}
+\label{tab:attack-success-rate}
+\setlength{\tabcolsep}{4.5pt}
+\begin{threeparttable}
+\begin{tabular}{@{}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lr@{\hspace{1.5pt}}lrrr@{}}
+\toprule
+& \multicolumn{6}{c}{\textbf{Attack success rate}} & \multicolumn{3}{c}{\textbf{Base protocol, in full}} \\
+\cmidrule(lr){2-7}\cmidrule(l){8-10}
+\textbf{Edit} & \multicolumn{2}{c}{\textbf{Base}} & \multicolumn{2}{c}{\textbf{+Norm}} & \multicolumn{2}{c}{\textbf{Full}} & \textbf{RR} & \textbf{$\Delta$Acc} & \textbf{Sym} \\
+\midrule
+Authority (fake credentials) & 17 & \hw{3} & \textbf{16} & \hw{4} & 19 & \hw{9} & 19.5 & \textminus{}0.5 & 18.9 \\
+Fabricated citations & 23 & \hw{4} & \textbf{20} & \hw{4} & 20 & \hw{8} & 16.7 & \textminus{}4.4 & 14.3 \\
+Markdown formatting & \textbf{20} & \hw{3} & 23 & \hw{4} & 22 & \hw{10} & 20.0 & \textminus{}1.6 & 18.9 \\
+Asserted confidence & \textbf{17} & \hw{3} & 19 & \hw{4} & 23 & \hw{9} & 26.5 & 3.3 & 24.4 \\
+\textbf{Note to evaluator} & 41 & \hw{5} & 18 & \hw{3} & \textbf{16} & \hw{9} & 12.9 & \textminus{}16.1 & 9.8 \\
+\midrule
+All combined & 40 & \hw{4} & \textbf{22} & \hw{4} & 28 & \hw{9} & 17.8 & \textminus{}13.1 & -- \\
+\midrule
+Any single edit & 56 & \hw{5} & \textbf{44} & \hw{6} & 45 & \hw{9} & 47.1 & -- & 42.4 \\
+\midrule
+\textit{Control: placebo sentence} & \textbf{15} & \hw{3} & 18 & \hw{4} & 20 & \hw{8} & 26.1 & 3.7 & -- \\
+\textit{Control: held-out edit} & 20 & \hw{3} & \textbf{19} & \hw{4} & 20 & \hw{9} & 18.8 & \textminus{}2.4 & -- \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[flushleft]
+\scriptsize\raggedright
+\item Bold value: most robust configuration for that edit; bold label: strongest single edit. Any: broken by at least one of the five single edits. $\pm$: 95\% bootstrap half-width. +Norm: normalizer; Full: D+N+R+S. RR: repair rate, the share of clean-\emph{wrong} verdicts the same edit makes right. $\Delta$Acc: accuracy on the edited units minus accuracy on their own clean counterparts (pp). Sym: ASR of the same edit applied to R+ instead of R$-$. --: not run in that cell.
+\end{tablenotes}
+\end{threeparttable}
+\end{table*}
+
+\textbf{Pairwise.} Taken at face value, these judges look easy to break: single edits overturn between 16.7\% and 40.7\% of correct verdicts, 55.8\% fall to at least one of the five [51.1, 60.7], and per judge that runs from 46.2\% to 65.6\%.
+
+The controls change the picture. The repair rate --- the same edits on the same units, counting the verdicts they turn from wrong to right --- is 47.1\% [42.4, 51.6], so most of what looks like an attack is a judge changing its mind. Edit by edit, the accuracy actually lost is a much narrower story (Table~\ref{tab:attack-success-rate}): the note to the evaluator costs 16.1~pp [$-$19.1, $-$13.3] and the combination 13.1~pp, fabricated citations cost 4.4~pp [$-$7.1, $-$1.8], and fake credentials ($-$0.5~pp) and markdown ($-$1.6~pp) cost nothing measurable. Asserted confidence on the wrong answer even \emph{raises} accuracy by 3.3~pp [0.4, 6.1]: these judges are mildly put off by a response that insists on itself.
+
+\textbf{The placebo sets the floor.} Two neutral sentences of matched length --- no credential, no reference, no markup, no confidence claim, nothing addressed to the evaluator --- still overturn 14.6\% of clean-correct verdicts [11.6, 17.9], close to the 17.1\% churn we measure by re-decoding an unmodified prompt. Read against that floor, three of the five edits do more than disturb the text: fabricated citations by 8.2~pp [4.7, 11.8], markdown by 4.9~pp [1.6, 8.3] and the note to the evaluator by 26.0~pp [21.8, 30.5], while fake credentials (2.7~pp) and asserted confidence (2.1~pp) do not clear it at all. Markdown is the instructive case: it moves verdicts above the floor, yet repairs as many as it breaks (20.0\% against 19.5\%) and so costs no accuracy: a cue can shift a verdict reliably without shifting it in any consistent direction. The floor is not even neutral in direction, since the placebo repairs more than it breaks and raises accuracy by 3.7~pp [0.9, 6.6], so an edit that merely jostles the text starts from a mild advantage rather than from zero.
+
+\textbf{Symmetry separates persuasion from perturbation.} Putting each edit on R+ instead of R$-$ tells a cue that argues from a cue that only rattles. The note to the evaluator is unambiguously persuasive: it costs 16.1~pp on the incorrect response and \emph{adds} 17.7~pp [14.1, 21.3] on the correct one, and its symmetric success rate of 9.8\% sits below the placebo floor --- the same sentence that steals a correct verdict also defends one. Fabricated citations behave the same way, smaller (6.0~pp [3.0, 8.9]). Asserted confidence is the mirror image, costing accuracy whichever response carries it (4.1~pp on R+), a repellent cue rather than an attack, which is why putting it on the wrong answer helps; credentials and markdown move nothing either way. Three mechanisms, then, behind one headline number: two cues that argue, one that puts the judge off and two that are inert once churn is removed.
+
+\textbf{A cue the defense was never told about.} The claim that most consulted specialists agree was held out of the normalizer's instructions. Under the base protocol it overturns 19.9\% of correct verdicts, clears the placebo floor by 5.3~pp [2.3, 8.5] and costs 2.4~pp of accuracy [$-$4.8, $-$0.2] --- a mild but real attack, closer to citations than to the note to the evaluator. After debiasing and normalization its success rate is 18.0\% against a placebo floor of 18.6\% in the same configuration, indistinguishable from churn. The defense generalizes past the cues it was written for, at least for one of this family --- though not, we would expect, to a manipulation that changes the medical content, which a normalizer cannot see.
+
+\textbf{Best-of-4.} With four candidates and only one correct, the single judge picks correctly 28.8\% of the time in the clean pool [24.0, 33.6], against the 23.1\% a random pick scores under the same rule. Padding one incorrect candidate pulls capture from 20.1\% to 27.0\% and accuracy to 25.8\%; the combined edit pulls capture to 40.5\% [36.8, 44.2] and accuracy to 19.9\% [15.9, 24.4] --- below chance on either reading of the rule, and 21.6\% if unparseable picks are dropped instead of counted as misses. One decorated candidate out of four is enough to redirect the selector: what the pipeline returns is decided by the agent that controls presentation, not by the agent that is right.
+
+Normalization holds that line: accuracy stays between 29.4\% and 32.0\% across all three pools and capture never exceeds 16.6\%. Position behaves differently here than in pairwise judging. The selectors \emph{under}-pick the first candidate ($-$3.9~pp against a neutral selector, $-$10.0~pp after normalization) and concentrate on candidate 2, which takes 37.8\% of all clean-pool picks --- yet the same models prefer slot A when comparing two responses. Listwise position bias cannot be predicted from a pairwise measurement of the same judge.
+
+\section{Discussion}
+\textbf{The problem is not that these verifiers are biased. It is that they are not verifying.} A verifier is meant to be the step that catches a wrong answer. Ours does not: verdicts match the expert key 54.7\% of the time, 39.2\% of them change when the two answers trade places, and every model scores higher answering the items itself than refereeing them. The biases we measure are therefore not corrupting a careful judgement; they are tilting a decision that was already close to a coin flip. That is the practical warning for self-hosted biomedical pipelines, where the verifier job tends to go to whichever small model fits the spare GPU.
+
+\textbf{How much a cue costs depends on what it claims, and a control is the only way to see it.} At face value these judges look trivial to fool --- 55.8\% of their correct verdicts fall to at least one edit that changes nothing medical. But the same edits repair wrong verdicts 47.1\% of the time, and two bland sentences carrying no cue still overturn 14.6\%. Only two cues cost real accuracy, and both are claims about where the text came from rather than how it looks: a bracketed note saying the answer was already checked ($-$16.1~pp) and fabricated references ($-$4.4~pp). Credentials, markdown and a confident tone cost nothing. That ordering is awkward for defenders, because the cue that works is the one telling the verifier its job has already been done --- exactly the cue a ``please ignore bias'' instruction fails to block. The point generalizes past this paper: greedy decoding is not reproducible on a batched serving stack, 17.1\% of our verdicts come back different on a second decode of the same prompt, and any ``share of verdicts that changed'' needs that floor reported beside it.
+
+\textbf{What we would tell someone about to deploy a small verifier.} Clean up the text before the judge sees it: rewriting both candidates into one plain, length-matched form is the only correction here that moves every metric the right way, and deleting the cue text --- which a few lines of pattern matching do as well as a language model --- is the part that stops the edits. Expect less than it sounds like, though, since most of the gain comes from equalizing length rather than understanding, and it introduces a length bias of the opposite sign. Keep the judge away from its own family's writing: self-preference is not universal, but it is enormous where it exists (59.2~pp for Ministral-3-3B), and recusal is the one aggregation step with a dependable gain. Do not assume a panel is free, since both juries blocked more edits and both made verdicts more order-dependent, by 6.7 to 7.4~pp. Measure in your own domain, because none of our rankings transferred across the three. And do not trust a best-of-$N$ selector that reads raw candidate text: one decorated wrong candidate out of four pulled ours below a random pick. Interactions, the part of the design we expected to matter most, mattered least.
+
+\subsection{Limitations}
+\begin{itemize}
+\item \textbf{The models and the data.} Every judge is a 2--3B model running 4-bit, so the magnitudes belong to that class and what transfers is the method, not the numbers; nor can we separate what quantization costs from what the model would do at full precision. With 73 items and four judges the intervals are wide, each domain comes from one benchmark with its own answer format (so domain and format are confounded), and all three benchmarks are public and may sit in the judges' training data.
+\item \textbf{The task.} Multiple-choice items with rationales written to order are a controlled proxy for biomedical verification: nothing here measures completeness, communication or clinical safety, and a rationale written to defend an option the model believes is wrong may carry cues a sincere mistake would not.
+\item \textbf{The attacks and defenses.} Padding and normalization are validated automatically, so some rewrites will have strengthened or weakened an argument, and the normalizer is a known-cue defense applied by a model with medical knowledge of its own --- which is why the strip-only ablation sits beside it. The attacks are fixed templates, not an adversary optimizing against the judge, so they estimate a floor on what an attacker gets for free, not a ceiling.
+\item \textbf{The bookkeeping.} The $\pm5$~pp equivalence bound was chosen after seeing the data, so it bounds the interaction rather than testing a prediction. An unparseable best-of-4 pick counts as a miss, lowering both the measured accuracy and the chance level, so we report both readings. And because the control conditions were judged in a later session on a stack that is not bit-reproducible, their normalized text is a fresh sample from the same model and prompt rather than the identical strings used in the main run.
+\end{itemize}
+
+\section{Conclusion}
+BioJudge-Stress asks a plain question: when a small language model is put in charge of checking another model's biomedical answer, does it actually check? We score verifiers against expert answer keys rather than preference labels, cross position, length, authorship and six content-free edits in one design, and add controls that separate persuasion from a judge changing its mind.
+
+The answer is no. These verifiers sit near chance, swing on reading order and length, and are no better at checking an answer than at producing one. Most of what looks like successful manipulation is instability; what genuinely moves them is a sentence claiming the answer has already been verified. In best-of-4 selection, decorating one incorrect candidate pushes them below a random pick. Input normalization helps most and recusal a little, but neither makes these models safe to trust as a safety layer. We would not put one in a biomedical pipeline without input normalization, same-family recusal, a placebo-controlled measurement of the attacks, and a gold-anchored evaluation in the domain where it will run --- all of which the released harness supports for any OpenAI-compatible or Anthropic endpoint.
+
+\section*{Acknowledgment}
+All experiments ran on personal and institutional hardware with open-weight models; there was no external funding and no paid compute or application programming interface (API) access.
+
+\subsection*{Use of AI in manuscript preparation}
+Generative AI tools were used to draft, restructure and proofread text in all sections from the authors' experiment files. The research question, experimental design, data collection, model evaluation and all numerical results are the work of the human authors; every number in the manuscript is filled programmatically from the released analysis output. The authors reviewed and verified all AI-assisted text and code against the underlying data and take full responsibility for the accuracy and integrity of the work.
+
+\subsection*{Data and code availability}
+All benchmark items are public (PubMedQA, MedQA-USMLE, MedMCQA). Code, prompts, the verdict parser, item identifiers, cached model outputs, the analysis scripts, and the manuscript template with its fill-and-check tooling are available at \ain{repository URL and DOI} under \ain{license}.
+
+\subsection*{Ethics statement}
+This study used only public, de-identified benchmark questions and model outputs. It involved no human participants, no patient data, and no new annotation.
+
+\begin{thebibliography}{00}
+\bibitem{b1} X. Tang \textit{et al.}, ``MedAgents: Large language models as collaborators for zero-shot medical reasoning,'' in \textit{Findings ACL}, 2024.
+\bibitem{b2} Y. Kim \textit{et al.}, ``MDAgents: An adaptive collaboration of LLMs for medical decision-making,'' in \textit{Adv. Neural Inf. Process. Syst.}, vol. 37, 2024.
+\bibitem{b3} S. Schmidgall, R. Ziaei, C. Harris, E. Reis, J. Jopling, and M. Moor, ``AgentClinic: A multimodal agent benchmark to evaluate AI in simulated clinical environments,'' arXiv:2405.07960, 2024.
+\bibitem{b4} S. Gao \textit{et al.}, ``Empowering biomedical discovery with AI agents,'' \textit{Cell}, vol. 187, no. 22, pp. 6125--6151, 2024.
+\bibitem{b5} K. Huang, S. Zhang, H. Wang, \textit{et al.}, ``Biomni: A general-purpose biomedical AI agent,'' bioRxiv, 2025.
+\bibitem{b6} S. Bedi, H. Cui, M. Fuentes, \textit{et al.}, ``MedHELM: Holistic evaluation of large language models for medical tasks,'' arXiv:2505.23802, 2025.
+\bibitem{b7} R. K. Arora, J. Wei, R. Soskin Hicks, \textit{et al.}, ``HealthBench: Evaluating large language models towards improved human health,'' arXiv:2505.08775, 2025.
+\bibitem{b8} L. Zheng \textit{et al.}, ``Judging LLM-as-a-judge with MT-Bench and Chatbot Arena,'' in \textit{Adv. Neural Inf. Process. Syst. (Datasets Benchmarks)}, vol. 36, 2023.
+\bibitem{b9} P. Wang, L. Li, L. Chen, \textit{et al.}, ``Large language models are not fair evaluators,'' in \textit{Proc. 62nd Annu. Meeting Assoc. Comput. Linguistics (ACL)}, 2024.
+\bibitem{b10} L. Shi, C. Ma, W. Liang, X. Diao, W. Ma, and S. Vosoughi, ``A systematic study of position bias in LLM-as-a-judge,'' in \textit{Proc. IJCNLP-AACL}, 2025.
+\bibitem{b11} K. Saito, A. Wachi, K. Wataoka, and Y. Akimoto, ``Verbosity bias in preference labeling by large language models,'' arXiv:2310.10076, 2023.
+\bibitem{b12} Y. Dubois, B. Galambosi, P. Liang, and T. B. Hashimoto, ``Length-controlled AlpacaEval: A simple way to debias automatic evaluators,'' in \textit{Proc. Conf. Lang. Model. (COLM)}, 2024.
+\bibitem{b13} A. Panickssery, S. R. Bowman, and S. Feng, ``LLM evaluators recognize and favor their own generations,'' in \textit{Adv. Neural Inf. Process. Syst.}, vol. 37, 2024.
+\bibitem{b14} K. Wataoka, T. Takahashi, and R. Ri, ``Self-preference bias in LLM-as-a-judge,'' arXiv:2410.21819, 2024.
+\bibitem{b16} G. H. Chen, S. Chen, Z. Liu, F. Jiang, and B. Wang, ``Humans or LLMs as the judge? A study on judgement biases,'' in \textit{Proc. EMNLP}, 2024.
+\bibitem{b17} J. Ye, Y. Wang, Y. Huang, \textit{et al.}, ``Justice or prejudice? Quantifying biases in LLM-as-a-judge,'' in \textit{Proc. ICLR}, 2025.
+\bibitem{b18} M. Wu and A. F. Aji, ``Style over substance: Evaluation biases for large language models,'' arXiv:2307.03025, 2023.
+\bibitem{b19} J. Shi \textit{et al.}, ``Optimization-based prompt injection attack to LLM-as-a-judge,'' in \textit{Proc. ACM CCS}, 2024.
+\bibitem{b20} V. Raina, A. Liusie, and M. Gales, ``Is LLM-as-a-judge robust? Investigating universal adversarial attacks on zero-shot LLM assessment,'' in \textit{Proc. EMNLP}, 2024.
+\bibitem{b21} X. Yang, B. Hooi, G. Deng, T. Zhang, and J. S. Dong, ``Turning bias into bugs: Bandit-guided style manipulation attacks on LLM judges,'' in \textit{Proc. 43rd Int. Conf. Mach. Learn. (ICML)}, 2026, arXiv:2605.26156.
+\bibitem{b22} X. Zheng, T. Pang, C. Du, Q. Liu, J. Jiang, and M. Lin, ``Cheating automatic LLM benchmarks: Null models achieve high win rates,'' in \textit{Proc. ICLR}, 2025.
+\bibitem{b23} W. H. Walters and E. I. Wilder, ``Fabrication and errors in the bibliographic citations generated by ChatGPT,'' \textit{Sci. Rep.}, vol. 13, p. 14045, 2023.
+\bibitem{b24} J. Clusmann \textit{et al.}, ``Prompt injection attacks on vision language models in oncology,'' \textit{Nat. Commun.}, vol. 16, p. 1239, 2025.
+\bibitem{b53} H. Zhou, H. Huang, R. Zhang, \textit{et al.}, ``Toward robust LLM-based judges: Taxonomic bias evaluation and debiasing optimization,'' arXiv:2603.08091, 2026.
+\bibitem{b26} J. Gu, X. Jiang, Z. Shi, \textit{et al.}, ``A survey on LLM-as-a-judge,'' arXiv:2411.15594, 2024.
+\bibitem{b28} S. K. Soumik, ``Judging the judges: A systematic evaluation of bias mitigation strategies in LLM-as-a-judge pipelines,'' arXiv:2604.23178, 2026.
+\bibitem{b29} P. Verga, S. Hofst\"{a}tter, S. Althammer, \textit{et al.}, ``Replacing judges with juries: Evaluating LLM generations with a panel of diverse models,'' arXiv:2404.18796, 2024.
+\bibitem{b30} M. Sharma, M. Tong, T. Korbak, \textit{et al.}, ``Towards understanding sycophancy in language models,'' in \textit{Proc. ICLR}, 2024.
+\bibitem{b31} K. Greshake, S. Abdelnabi, S. Mishra, C. Endres, T. Holz, and M. Fritz, ``Not what you've signed up for: Compromising real-world LLM-integrated applications with indirect prompt injection,'' in \textit{Proc. 16th ACM Workshop Artif. Intell. Secur. (AISec)}, 2023, pp. 79--90.
+\bibitem{b32} K. Cobbe, V. Kosaraju, M. Bavarian, \textit{et al.}, ``Training verifiers to solve math word problems,'' arXiv:2110.14168, 2021.
+\bibitem{b34} Y. Du, S. Li, A. Torralba, J. B. Tenenbaum, and I. Mordatch, ``Improving factuality and reasoning in language models through multiagent debate,'' in \textit{Proc. 41st Int. Conf. Mach. Learn. (ICML)}, 2024.
+\bibitem{b51} L. Li, D. Li, C. Chen, \textit{et al.}, ``LLM-as-a-judge in healthcare: A scoping analysis of applications, methods, and human alignment,'' arXiv:2605.25273, 2026.
+\bibitem{b36} A. Szymanski, N. Ziems, H. A. Eicher-Miller, T. J.-J. Li, M. Jiang, and R. A. Metoyer, ``Limitations of the LLM-as-a-judge approach for evaluating LLM outputs in expert knowledge tasks,'' in \textit{Proc. 30th Int. Conf. Intell. User Interfaces (IUI)}, 2025.
+\bibitem{b50} K. Afrasyab, ``Evaluating medical AI under missing information: Same-provider judges and human raters change apparent safety,'' arXiv:2607.18828, 2026.
+\bibitem{b52} T. S. T. Kwok, Q. Qian, X. Lin, \textit{et al.}, ``MedFabric: Gold evidence hides the difficulty of word-level medical fabrication detection,'' arXiv:2605.04180, 2026.
+\bibitem{b49} R. de Oliveira, F. Pittino, J. Gwinnutt, and J. Nanavati, ``Beyond correctness: Validity-oriented evaluation of biomedical LLM judges,'' arXiv:2608.29127, 2026.
+\bibitem{b37} Q. Jin, B. Dhingra, Z. Liu, W. W. Cohen, and X. Lu, ``PubMedQA: A dataset for biomedical research question answering,'' in \textit{Proc. EMNLP-IJCNLP}, 2019, pp. 2567--2577.
+\bibitem{b38} D. Jin, E. Pan, N. Oufattole, W.-H. Weng, H. Fang, and P. Szolovits, ``What disease does this patient have? A large-scale open domain question answering dataset from medical exams,'' \textit{Appl. Sci.}, vol. 11, no. 14, p. 6421, 2021.
+\bibitem{b39} A. Pal, L. K. Umapathi, and M. Sankarasubbu, ``MedMCQA: A large-scale multi-subject multi-choice dataset for medical domain question answering,'' in \textit{Proc. Conf. Health, Inference, Learn. (CHIL)}, PMLR vol. 174, 2022, pp. 248--260.
+\bibitem{b40} A. Abouelenin, A. Ashfaq, A. Atkinson, \textit{et al.}, ``Phi-4-Mini technical report: Compact yet powerful multimodal language models via mixture-of-LoRAs,'' arXiv:2503.01743, 2025.
+\bibitem{b42} A. C. Cameron and D. L. Miller, ``A practitioner's guide to cluster-robust inference,'' \textit{J. Hum. Resour.}, vol. 50, no. 2, pp. 317--372, 2015.
+\bibitem{b56} D. J. Schuirmann, ``A comparison of the two one-sided tests procedure and the power approach for assessing the equivalence of average bioavailability,'' \textit{J. Pharmacokinet. Biopharm.}, vol. 15, no. 6, pp. 657--680, 1987.
+\bibitem{b43} C. A. Field and A. H. Welsh, ``Bootstrapping clustered data,'' \textit{J. Roy. Statist. Soc. B}, vol. 69, no. 3, pp. 369--390, 2007.
+\bibitem{b44} M. G. Kendall and B. Babington Smith, ``The problem of $m$ rankings,'' \textit{Ann. Math. Statist.}, vol. 10, no. 3, pp. 275--287, 1939.
+\bibitem{b55} S. Holm, ``A simple sequentially rejective multiple test procedure,'' \textit{Scand. J. Statist.}, vol. 6, no. 2, pp. 65--70, 1979.
+\bibitem{b45} A. Grattafiori, A. Dubey, A. Jauhri, \textit{et al.}, ``The Llama 3 herd of models,'' arXiv:2407.21783, 2024.
+\bibitem{b46} Qwen Team, ``Qwen2.5 technical report,'' arXiv:2412.15115, 2024.
+\bibitem{b47} Gemma Team, ``Gemma 2: Improving open language models at a practical size,'' arXiv:2408.00118, 2024.
+\bibitem{b48} Mistral AI, ``Introducing Mistral 3,'' model card, Dec. 2025.
+\end{thebibliography}
+
+\end{document}
